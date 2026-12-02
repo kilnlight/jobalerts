@@ -15,7 +15,8 @@ poll board ─► new jobs? ─► keyword filter ─► pay index ─► Claude
 
 - **Fast:** watched companies are checked every 3, 10 or 30 minutes.
 - **Polite:** requests to one host are paced, unchanged boards answer `304 Not Modified`,
-  `Retry-After` is honored and failing boards back off. LinkedIn and Indeed are never scraped.
+  `Retry-After` is honored and failing boards back off. All Workday sites share one pace.
+  LinkedIn and Indeed are never scraped.
 - **Quiet:** the first poll of a board only records what's open. A board that suddenly lists
   many matches sends at most 5 pushes; the rest go to the evening digest.
 - **Scored against you:** each match gets a 0–100 fit from Claude against your work stories and

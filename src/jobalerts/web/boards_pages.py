@@ -15,6 +15,7 @@ from fastapi import Depends, FastAPI, Form, HTTPException, Request
 from fastapi.responses import RedirectResponse
 
 from .. import discover, watchlist
+from ..http import rate_limit_error
 from ..models import parse_dt, utcnow
 from ..sources import SOURCES
 
@@ -48,7 +49,7 @@ def add_board_routes(app: FastAPI, state, page, require_csrf) -> None:
         matches = me.store.matches_by_board(utcnow() - timedelta(days=7))
         tier_of = {v: k for k, v in cfg.polling.tiers.items()}
         companies, searches = [], []
-        counts = {"ok": 0, "failing": 0, "disabled": 0, "waiting": 0, "needs_key": 0}
+        counts = {"ok": 0, "failing": 0, "limited": 0, "disabled": 0, "waiting": 0, "needs_key": 0}
         for i, c in enumerate(cfg.companies):
             try:
                 board, problem = cfg.company_board(c), ""
@@ -65,7 +66,8 @@ def add_board_routes(app: FastAPI, state, page, require_csrf) -> None:
                    "enabled": True, "key": board.key, "interval": board.interval}
             searches.append(_with_health(row, health.get(board.key), matches, runner,
                                          f"needs {' and '.join(missing)}" if missing else "", counts))
-        companies.sort(key=lambda r: r["state"] != "failing")   # problems first; the rest in watch-list order
+        order = {"failing": 0, "limited": 1}   # problems first; the rest in watch-list order
+        companies.sort(key=lambda r: order.get(r["state"], 2))
         hosts = store.host_stats(days=1)
         counts["requests"] = sum(c["requests"] for c in hosts.values())
         counts["not_modified"] = sum(c["not_modified"] for c in hosts.values())
@@ -144,6 +146,8 @@ def _with_health(row: dict, h, matches: dict, runner, problem: str, counts: dict
         row["state"], row["detail"] = ("needs_key" if problem.startswith("needs") else "failing"), problem
     elif not row["enabled"]:
         row["state"], row["detail"] = "disabled", ""
+    elif h is not None and h["failures"] and rate_limit_error(h["last_error"]):
+        row["state"], row["detail"] = "limited", f"{h['failures']} polls in a row; backing off"
     elif h is not None and h["failures"]:
         row["state"], row["detail"] = "failing", f"{h['failures']} failures in a row: {(h['last_error'] or '')[:160]}"
     elif h is not None and h["last_ok_at"]:

@@ -1,6 +1,7 @@
 <div class="summary" role="status">
   <span><strong>{{ counts.ok }}</strong> polling fine</span>
   <span{% if counts.failing %} class="warn"{% endif %}><strong>{{ counts.failing }}</strong> failing</span>
+  {% if counts.limited %}<span><strong>{{ counts.limited }}</strong> rate-limited</span>{% endif %}
   <span><strong>{{ counts.waiting }}</strong> not polled yet</span>
   <span><strong>{{ counts.disabled }}</strong> off</span>
   {% if counts.needs_key %}<span><strong>{{ counts.needs_key }}</strong> waiting for an API key</span>{% endif %}
@@ -16,7 +17,7 @@
   <tr class="state-{{ b.state }}">
     <td>{{ b.name }}</td>
     <td class="mono small">{{ b.ats }}</td>
-    <td><span class="dot" aria-hidden="true"></span>{{ {"ok": "OK", "failing": "failing", "disabled": "off", "waiting": "waiting", "needs_key": "needs key"}[b.state] }}
+    <td><span class="dot" aria-hidden="true"></span>{{ {"ok": "OK", "failing": "failing", "limited": "rate-limited", "disabled": "off", "waiting": "waiting", "needs_key": "needs key"}[b.state] }}
       {% if b.detail %}<div class="muted small">{{ b.detail }}</div>{% endif %}</td>
     <td class="small">{{ b.last_ok }}</td>
     <td class="small">{{ b.next }}</td>
@@ -49,7 +50,7 @@
   {% for b in searches %}
   <tr class="state-{{ b.state }}">
     <td>{{ b.name }}</td><td class="mono small">{{ b.ats }}</td>
-    <td><span class="dot" aria-hidden="true"></span>{{ {"ok": "OK", "failing": "failing", "disabled": "off", "waiting": "waiting", "needs_key": "needs key"}[b.state] }}
+    <td><span class="dot" aria-hidden="true"></span>{{ {"ok": "OK", "failing": "failing", "limited": "rate-limited", "disabled": "off", "waiting": "waiting", "needs_key": "needs key"}[b.state] }}
       {% if b.detail %}<div class="muted small">{{ b.detail }}</div>{% endif %}</td>
     <td class="small">{{ b.last_ok }}</td><td class="small">{{ b.next }}</td>
     <td class="num">{{ b.listed if b.listed is not none else "" }}</td><td class="num">{{ b.matches or "" }}</td>

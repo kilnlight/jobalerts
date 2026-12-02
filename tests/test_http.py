@@ -72,6 +72,36 @@ def test_min_interval_longest_suffix():
     run(http.aclose())
 
 
+def test_workday_tenants_share_one_pace():
+    def handler(request):
+        return httpx.Response(200, json={})
+
+    async def go():
+        http = mock_http(handler, **{"myworkdayjobs.com": 0.3})
+        start = time.monotonic()
+        for tenant in ("a.wd1", "b.wd5", "c.wd3"):   # three tenants: one queue, not three
+            await http.post_json(f"https://{tenant}.myworkdayjobs.com/jobs", {})
+        elapsed = time.monotonic() - start
+        await http.aclose()
+        return elapsed
+
+    assert run(go()) >= 0.55
+
+
+def test_429_holds_its_tenant_longer_than_the_rest_of_workday():
+    async def go():
+        http = mock_http(lambda r: httpx.Response(429, headers={"Retry-After": "600"}), **{"myworkdayjobs.com": 0.0})
+        with pytest.raises(RateLimited):
+            await http.post_json("https://nxp.wd3.myworkdayjobs.com/jobs", {})
+        await http.aclose()
+        return http
+
+    http = run(go())
+    now = time.monotonic()
+    assert http._next_ok["nxp.wd3.myworkdayjobs.com"] - now > 590
+    assert 50 < http._next_ok["myworkdayjobs.com"] - now <= 60
+
+
 def test_404_allowed_returns_none():
     async def go():
         http = mock_http(lambda r: httpx.Response(404))

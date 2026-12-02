@@ -1,8 +1,10 @@
 """Polite async HTTP client: per-host pacing, conditional requests, Retry-After handling.
 
 Every request to a host waits for that host's minimum interval, so many boards on one
-platform (e.g. 100 Greenhouse companies) never burst. A 429/503 pushes the host's next
-allowed time out by Retry-After and raises RateLimited; the scheduler backs the board off.
+platform (e.g. 100 Greenhouse companies) never burst. Hosts under one host_min_interval entry share
+one queue: every *.myworkdayjobs.com tenant is paced as one site. A 429/503 pushes the host's next
+allowed time out by Retry-After (the rest of its group by at most GROUP_PAUSE) and raises
+RateLimited; the scheduler backs the board off.
 """
 from __future__ import annotations
 
@@ -17,8 +19,16 @@ import httpx
 from . import __version__
 
 
+GROUP_PAUSE = 60.0   # seconds a 429 from one host holds back the other hosts in its group
+
+
 class RateLimited(Exception):
     pass
+
+
+def rate_limit_error(text: str | None) -> bool:
+    """True for a board error recorded from RateLimited (the scheduler stores 'Type: message')."""
+    return (text or "").startswith(RateLimited.__name__ + ":")
 
 
 def posting_gone(e: Exception) -> bool:
@@ -58,25 +68,40 @@ class HttpClient:
     async def aclose(self) -> None:
         await self._client.aclose()
 
-    def min_interval(self, host: str) -> float:
-        """Longest configured suffix wins: 'myworkdayjobs.com' covers every Workday tenant host."""
-        best, best_len = self._default_interval, -1
-        for suffix, value in self._intervals.items():
-            if (host == suffix or host.endswith("." + suffix)) and len(suffix) > best_len:
-                best, best_len = value, len(suffix)
+    def _entry(self, host: str) -> str:
+        """The longest configured suffix covering the host ('myworkdayjobs.com' covers every Workday
+        tenant), or "" for hosts that use the default."""
+        best = ""
+        for suffix in self._intervals:
+            if (host == suffix or host.endswith("." + suffix)) and len(suffix) > len(best):
+                best = suffix
         return best
 
+    def min_interval(self, host: str) -> float:
+        entry = self._entry(host)
+        return self._intervals[entry] if entry else self._default_interval
+
+    def slot(self, host: str) -> str:
+        """The queue a host's requests wait in: its configured entry, or the host itself."""
+        return self._entry(host) or host
+
     async def _wait_turn(self, host: str) -> None:
-        async with self._locks[host]:
-            wait = self._next_ok.get(host, 0.0) - time.monotonic()
+        slot = self.slot(host)
+        if slot != host and (wait := self._next_ok.get(host, 0.0) - time.monotonic()) > 0:
+            await asyncio.sleep(wait)   # this host's own back-off, without holding up the group
+        async with self._locks[slot]:
+            wait = self._next_ok.get(slot, 0.0) - time.monotonic()
             if wait > 0:
                 await asyncio.sleep(wait)
-            self._next_ok[host] = time.monotonic() + self.min_interval(host)
+            self._next_ok[slot] = time.monotonic() + self.min_interval(host)
 
     def _back_off_host(self, host: str, response: httpx.Response) -> float:
         delay = _retry_after_seconds(response.headers.get("Retry-After")) or 120.0
         delay = min(delay, 3600.0)
-        self._next_ok[host] = max(self._next_ok.get(host, 0.0), time.monotonic() + delay)
+        now = time.monotonic()
+        self._next_ok[host] = max(self._next_ok.get(host, 0.0), now + delay)
+        if (slot := self.slot(host)) != host:
+            self._next_ok[slot] = max(self._next_ok.get(slot, 0.0), now + min(delay, GROUP_PAUSE))
         return delay
 
     async def _send(self, method: str, url: str, **kwargs) -> httpx.Response:

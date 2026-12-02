@@ -129,6 +129,7 @@ table.boards select { width: auto; padding: 3px 6px; font-size: 0.85rem; }
 .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; background: var(--line); }
 .state-ok .dot { background: var(--ok); }
 .state-failing .dot { background: var(--error); }
+.state-limited .dot { background: var(--muted); }
 .state-needs_key .dot, .state-waiting .dot { background: var(--muted); }
 .state-disabled td { color: var(--muted); }
 form.found { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: flex-end; padding: 10px 0; border-top: 1px solid var(--line); }

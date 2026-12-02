@@ -5,7 +5,7 @@ import pytest
 
 from jobalerts import sources
 from jobalerts.config import Board, Config
-from jobalerts.http import HttpClient
+from jobalerts.http import HttpClient, RateLimited
 from jobalerts.models import Job, utcnow
 from jobalerts.notify import Notifier
 from jobalerts.scheduler import Runner
@@ -219,6 +219,33 @@ def test_failing_board_sends_one_health_alert(env, monkeypatch):
     assert len(alerts) == 1 and "schema changed" in alerts[0]["message"]
     assert store.boards()[0]["failures"] == 6
     assert sleeps[2] > sleeps[1]  # exponential backoff between attempts
+
+
+def test_rate_limits_are_not_pushed_but_counted_in_the_digest(env, monkeypatch):
+    fake, runner, board, store, notifier = env
+    runner.cfg.polling.failure_alert_threshold = 3
+
+    async def limited(board, http):
+        raise RateLimited("acme.wd1.myworkdayjobs.com returned 429; backing off 120s")
+    fake.fetch = limited
+
+    sleeps = []
+
+    async def fake_sleep(seconds):
+        sleeps.append(seconds)
+        if len(sleeps) > 6:
+            raise asyncio.CancelledError
+
+    import asyncio
+    monkeypatch.setattr("jobalerts.scheduler.asyncio.sleep", fake_sleep)
+    with pytest.raises(asyncio.CancelledError):
+        run(runner._board_loop(board))
+    assert notifier.sent == [] and store.boards()[0]["failures"] == 6
+    assert sleeps[2] > sleeps[1]  # still backs off
+    store.mark_board_failed("fake:broken", "RuntimeError: schema changed")
+    message = run(runner.send_digest(mark=False))
+    assert "Rate-limited boards: 1, backing off. No good poll in 3+ days: fake:acme (never)" in message
+    assert "Failing boards (1): fake:broken (1x: RuntimeError: schema changed)" in message
 
 
 def test_aggregator_matches_from_unwatched_companies_become_suggestions(env):

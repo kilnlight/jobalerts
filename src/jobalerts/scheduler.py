@@ -15,7 +15,7 @@ from . import col, colmap, discover, runstate, updater
 from .dashboard import MqttPublisher, ai_cost, job_link, top_matches
 from .config import Board, Config
 from .filters import JobFilter
-from .http import HttpClient, posting_gone
+from .http import HttpClient, RateLimited, posting_gone, rate_limit_error
 from .models import Job, normalize_company, parse_dt, utcnow
 from .notify import Notifier
 from .prescreen import Prescreener
@@ -713,10 +713,8 @@ class Person:
         if self.admin and (update := self.update_status()) and update.available and self.cfg.update.mode != "off":
             lines.append(f"Update available: {update.behind} change(s) (Settings → Updates)"
                          + (f"; can't install on its own: {update.problem}" if update.problem else ""))
-        failing = [b for b in self.store.boards() if b["failures"]] if self.admin else []
-        if failing:
-            lines.append("Failing boards: " + "; ".join(
-                f"{b['key']} ({b['failures']}x: {(b['last_error'] or '')[:80]})" for b in failing[:5]))
+        if self.admin:
+            lines += self._board_health_lines()
 
         message = "\n".join(lines)
         home = self.cfg.web.public_url.rstrip("/")
@@ -778,6 +776,29 @@ class Person:
     async def map_page(self) -> str:
         return colmap.render(await self.map_data())
 
+    STUCK_DAYS = 3   # a rate-limited board with no good poll for this long is named in the digest
+
+    def _board_health_lines(self) -> list[str]:
+        """Failing boards with their errors; rate-limited ones as a count, naming only those that
+        haven't had a good poll in STUCK_DAYS (probably blocked: turn them off or move them to slow)."""
+        boards = [b for b in self.store.boards() if b["failures"]]
+        failing = [b for b in boards if not rate_limit_error(b["last_error"])]
+        limited = [b for b in boards if rate_limit_error(b["last_error"])]
+        lines = []
+        if failing:
+            lines.append(f"Failing boards ({len(failing)}): " + "; ".join(
+                f"{b['key']} ({b['failures']}x: {(b['last_error'] or '')[:80]})" for b in failing[:5]))
+        if limited:
+            cutoff = utcnow() - timedelta(days=self.STUCK_DAYS)
+            stuck = []
+            for b in limited:
+                ok = parse_dt(b["last_ok_at"]) if b["last_ok_at"] else None
+                if (ok is None and b["failures"] >= self.cfg.polling.failure_alert_threshold) or (ok and ok < cutoff):
+                    stuck.append(f"{b['key']} ({(utcnow() - ok).days} d)" if ok else f"{b['key']} (never)")
+            lines.append(f"Rate-limited boards: {len(limited)}, backing off."
+                         + (f" No good poll in {self.STUCK_DAYS}+ days: " + "; ".join(stuck[:10]) if stuck else ""))
+        return lines
+
     async def report_catch_up(self, since: datetime, gap: float, new: int, collected: list, failed: int) -> dict:
         """After a catch-up pass: one summary push, then the best few jobs; the rest go to the digest."""
         cfg = self.cfg.scoring
@@ -819,7 +840,9 @@ class Runner:
         self.store = store
         self.http = http
         self.watched = {normalize_company(name) for name in cfg.watched_companies()}
-        self._failure_alerted: set[str] = set(json.loads(store.get_meta(runstate.FAILURE_ALERTED) or "[]"))
+        # Rate limits aren't pushed, so a board alerted for one doesn't announce its recovery either.
+        limited = {b["key"] for b in store.boards() if b["failures"] and rate_limit_error(b["last_error"])}
+        self._failure_alerted: set[str] = set(json.loads(store.get_meta(runstate.FAILURE_ALERTED) or "[]")) - limited
         self.homeassistant = homeassistant
         self._dashboard_stale = asyncio.Event()  # set after new matches so Home Assistant updates right away
         self.vault = None                   # API keys set on the Settings page (vault.Vault), set by cli.open_runner
@@ -1310,7 +1333,9 @@ class Runner:
                 failures = self.store.mark_board_failed(board.key, f"{type(e).__name__}: {e}")
                 delay = min(board.interval * 2 ** min(failures, 6), self.cfg.polling.max_backoff)
                 log.warning("%s failed (%d in a row): %s; next try in %ds", board.key, failures, e, delay)
-                if failures >= self.cfg.polling.failure_alert_threshold and board.key not in self._failure_alerted:
+                # A rate limit isn't pushed: the board backs off, and the digest counts it.
+                if (not isinstance(e, RateLimited) and failures >= self.cfg.polling.failure_alert_threshold
+                        and board.key not in self._failure_alerted):
                     self._failure_alerted.add(board.key)
                     self._save_failure_alerted()
                     await self.notify_admins(

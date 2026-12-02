@@ -241,12 +241,14 @@ polling:
     normal: 600
     slow: 1800
   jitter: 0.2               # +/-20% randomness so polls don't line up
-  host_min_interval:        # minimum seconds between requests to the same host
+  host_min_interval:        # minimum seconds between requests to the same host; hosts under one
+                            # entry share it (all Workday tenants: one request per 5 s in total)
     default: 1.0
     boards-api.greenhouse.io: 1.0
     myworkdayjobs.com: 5.0
     api.theirstack.com: 6.0  # free plan: 10 calls a minute
-  failure_alert_threshold: 5   # push a health alert after this many failures in a row
+  failure_alert_threshold: 5   # push a health alert after this many failures in a row (rate limits
+                               # aren't pushed; the digest counts them)
   max_backoff: 3600            # failing boards back off up to this many seconds
   max_alerts_per_poll: 5       # more matches than this from one board -> digest instead
 
